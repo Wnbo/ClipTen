@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem!
     private var popover = NSPopover()
     private let store = ClipboardStore()
+    private let copyFeedback = CopyFeedback()
     private var previousApplication: NSRunningApplication?
     private let loginItems = LoginItemManager()
     private var settingsWindow: NSWindow?
@@ -44,19 +45,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func historyView() -> HistoryView {
-        HistoryView(store: store,
+        HistoryView(store: store, copyFeedback: copyFeedback,
             openSettings: { [weak self] in self?.showSettings() },
             preview: { [weak self] in self?.showImagePreview($0) },
             layoutDidChange: { [weak self] in self?.schedulePopoverResize() }) { [weak self] record in
             guard let self else { return }
+            self.copyFeedback.cancel()
             if self.store.restore(record) {
-                self.popover.performClose(nil)
-                self.previousApplication?.activate(options: [])
+                self.copyFeedback.copied(record.id) { [weak self] in
+                    guard let self, self.popover.isShown else { return }
+                    self.popover.performClose(nil)
+                    self.previousApplication?.activate(options: [])
+                }
             }
         }
     }
 
+    func popoverWillClose(_ notification: Notification) {
+        copyFeedback.cancel()
+        store.cancelDeletion()
+    }
+
+    func popoverDidShow(_ notification: Notification) {
+        // The window is now attached and visible; the earlier show request can
+        // precede this point when activating the accessory app from another app.
+        popover.contentViewController?.view.window?.makeKey()
+    }
+
     private func preparePopover(for button: NSStatusBarButton) {
+        copyFeedback.cancel()
         let size = popoverSize(for: button)
         let controller = NSHostingController(rootView: historyView())
         // The native popover is the sole owner of height. SwiftUI fills its

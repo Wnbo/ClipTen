@@ -4,6 +4,7 @@ import SwiftUI
 
 struct HistoryView: View {
     @ObservedObject var store: ClipboardStore
+    @ObservedObject var copyFeedback: CopyFeedback
     let openSettings: () -> Void
     let preview: (ClipRecord) -> Void
     let layoutDidChange: () -> Void
@@ -65,10 +66,11 @@ struct HistoryView: View {
                         ForEach(store.history.records) { record in
                             ClipRow(record: record, thumbnail: store.thumbnail(for: record),
                                     isCurrent: store.currentRecordID == record.id,
+                                    isCopied: copyFeedback.recordID == record.id,
                                     canToggleLock: !store.isLoading && !store.isChangingStorage &&
                                         (record.isLocked || store.history.lockedCount < ClipHistory.lockLimit),
-                                    toggleLock: { store.toggleLock(record) },
-                                    preview: { preview(record) }, action: { select(record) }, remove: { store.requestRemove(record) })
+                                    toggleLock: { copyFeedback.cancel(); store.toggleLock(record) },
+                                    preview: { preview(record) }, action: { select(record) }, remove: { copyFeedback.cancel(); store.requestRemove(record) })
                         }
                     }.padding(8)
                 }.frame(maxHeight: .infinity)
@@ -84,7 +86,7 @@ struct HistoryView: View {
                 }
                 Spacer()
                 if !store.history.records.isEmpty {
-                    Button("清空") { store.requestClear() }.disabled(store.isLoading)
+                    Button("清空") { copyFeedback.cancel(); store.requestClear() }.disabled(store.isLoading)
                         .buttonStyle(HoverButtonStyle(tint: .red))
                         .help("清空未锁定记录和系统剪贴板，保留锁定记录")
                 }
@@ -123,7 +125,6 @@ struct HistoryView: View {
                 }
             }
         }
-        .onDisappear { store.cancelDeletion() }
         .onChange(of: store.history.records.count) { _ in layoutDidChange() }
         .onChange(of: store.notice != nil) { _ in layoutDidChange() }
         .onChange(of: store.permissionNotice != nil) { _ in layoutDidChange() }
@@ -148,16 +149,20 @@ private struct ClipRow: View {
     let record: ClipRecord
     let thumbnail: NSImage?
     let isCurrent: Bool
+    let isCopied: Bool
     let canToggleLock: Bool
     let toggleLock: () -> Void
     let preview: () -> Void
     let action: () -> Void
     let remove: () -> Void
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 0) {
-          Button(action: isImage ? preview : action) {
+          NativeActionArea(accessibilityLabel: isImage ? "放大预览图片" : accessibilityTitle,
+                           help: isImage ? "放大预览图片" : "恢复到剪贴板",
+                           action: isImage ? preview : action) {
               ZStack(alignment: .bottomTrailing) {
                   RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08))
                   if let thumbnail {
@@ -174,11 +179,9 @@ private struct ClipRow: View {
                           .opacity(hovering ? 1 : 0.65)
                   }
               }.frame(width: 52, height: 52)
-          }.buttonStyle(.plain).interactiveCursor()
-              .help(isImage ? "放大预览图片" : "恢复到剪贴板")
-              .accessibilityLabel(isImage ? "放大预览图片" : accessibilityTitle)
+          }.interactiveCursor()
               .padding(.leading, 10).padding(.trailing, 12)
-          Button(action: action) {
+          NativeActionArea(accessibilityLabel: accessibilityTitle, help: "恢复到剪贴板", action: action) {
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 5) {
                     switch record.content {
@@ -205,12 +208,24 @@ private struct ClipRow: View {
                 }
                 Spacer(minLength: 0)
             }
+            .opacity(isCopied ? 0 : 1)
+            .overlay {
+                HStack(spacing: 7) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.green)
+                    Text("Copied").font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.primary)
+                }
+                .opacity(isCopied ? 1 : 0)
+                .scaleEffect(reduceMotion || isCopied ? 1 : 0.9)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+            .animation(.easeOut(duration: 0.16), value: isCopied)
             .padding(.vertical, 10).padding(.trailing, 10).frame(height: 72)
             .contentShape(Rectangle())
           }
-          .buttonStyle(.plain)
-          .accessibilityLabel(accessibilityTitle)
-          .help("恢复到剪贴板")
           .interactiveCursor()
           Button(action: toggleLock) {
               Image(systemName: record.isLocked ? "lock.fill" : "lock.open")
@@ -239,6 +254,7 @@ private struct ClipRow: View {
     }
 
     private var accessibilityTitle: String {
+        if isCopied { return "已复制到剪贴板" }
         let prefix = isCurrent ? "当前剪贴板，" : ""
         switch record.content {
         case .text(let text): return "\(prefix)恢复文字：\(String(text.prefix(100)))"
