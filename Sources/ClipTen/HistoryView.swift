@@ -9,6 +9,7 @@ struct HistoryView: View {
     let preview: (ClipRecord) -> Void
     let layoutDidChange: () -> Void
     let select: (ClipRecord) -> Void
+    @State private var timestampReference = Date()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -65,6 +66,7 @@ struct HistoryView: View {
                     LazyVStack(spacing: 4) {
                         ForEach(store.history.records) { record in
                             ClipRow(record: record, thumbnail: store.thumbnail(for: record),
+                                    timestampReference: timestampReference,
                                     isCurrent: store.currentRecordID == record.id,
                                     isCopied: copyFeedback.recordID == record.id,
                                     canToggleLock: !store.isLoading && !store.isChangingStorage &&
@@ -125,6 +127,10 @@ struct HistoryView: View {
                 }
             }
         }
+        .onAppear { timestampReference = Date() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            timestampReference = Date()
+        }
         .onChange(of: store.history.records.count) { _ in layoutDidChange() }
         .onChange(of: store.notice != nil) { _ in layoutDidChange() }
         .onChange(of: store.permissionNotice != nil) { _ in layoutDidChange() }
@@ -148,6 +154,7 @@ struct HistoryView: View {
 private struct ClipRow: View {
     let record: ClipRecord
     let thumbnail: NSImage?
+    let timestampReference: Date
     let isCurrent: Bool
     let isCopied: Bool
     let canToggleLock: Bool
@@ -195,7 +202,8 @@ private struct ClipRow: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     HStack(spacing: 6) {
-                        Text(record.copiedAt, style: .time).font(.system(size: 10)).foregroundStyle(.tertiary)
+                        Text(RecordTimestamp.string(for: record.copiedAt, relativeTo: timestampReference))
+                            .font(.system(size: 10)).foregroundStyle(.tertiary)
                         if isCurrent {
                             Text("当前")
                                 .font(.system(size: 9, weight: .medium))
