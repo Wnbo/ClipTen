@@ -8,6 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var popover = NSPopover()
     private let store = ClipboardStore()
     private let copyFeedback = CopyFeedback()
+    private let navigation = HistoryNavigation()
+    private var keyMonitor: Any?
     private var previousApplication: NSRunningApplication?
     private let loginItems = LoginItemManager()
     private var settingsWindow: NSWindow?
@@ -24,12 +26,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.image = image
             button.toolTip = "拾贴 · ClipTen"
             button.target = self
-            button.action = #selector(togglePopover)
+            button.action = #selector(statusItemClicked)
         }
         popover.behavior = .transient
         popover.delegate = self
         popover.animates = false
         store.start()
+        GlobalShortcut.shared.start { [weak self] in
+            guard NSApp.modalWindow == nil else { return }
+            self?.togglePopover(keyboard: true)
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        GlobalShortcut.shared.stop()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -45,7 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func historyView() -> HistoryView {
-        HistoryView(store: store, copyFeedback: copyFeedback,
+        HistoryView(store: store, copyFeedback: copyFeedback, navigation: navigation,
             openSettings: { [weak self] in self?.showSettings() },
             preview: { [weak self] in self?.showImagePreview($0) },
             layoutDidChange: { [weak self] in self?.schedulePopoverResize() }) { [weak self] record in
@@ -53,27 +63,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self.copyFeedback.cancel()
             if self.store.restore(record) {
                 self.copyFeedback.copied(record.id) { [weak self] in
-                    guard let self, self.popover.isShown else { return }
-                    self.popover.performClose(nil)
-                    self.previousApplication?.activate(options: [])
+                    self?.closeAndReturn()
                 }
             }
         }
     }
 
     func popoverWillClose(_ notification: Notification) {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
         copyFeedback.cancel()
         store.cancelDeletion()
+    }
+
+    private func closeAndReturn() {
+        guard popover.isShown else { return }
+        let previous = previousApplication
+        // A live resize may have enabled animations since the panel opened.
+        popover.animates = false
+        popover.performClose(nil)
+        previous?.activate(options: [])
     }
 
     func popoverDidShow(_ notification: Notification) {
         // The window is now attached and visible; the earlier show request can
         // precede this point when activating the accessory app from another app.
         popover.contentViewController?.view.window?.makeKey()
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, let window = self.popover.contentViewController?.view.window,
+                  window.isKeyWindow, event.window === window,
+                  let key = HistoryKey(code: event.keyCode, modifiers: event.modifierFlags) else { return event }
+            self.navigation.handle(key, repeated: event.isARepeat, store: self.store,
+                                   copyFeedback: self.copyFeedback, closeAndReturn: self.closeAndReturn)
+            return nil
+        }
     }
 
     private func preparePopover(for button: NSStatusBarButton) {
         copyFeedback.cancel()
+        popover.animates = false
         let size = popoverSize(for: button)
         let controller = NSHostingController(rootView: historyView())
         // The native popover is the sole owner of height. SwiftUI fills its
@@ -124,11 +153,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.performClose(nil)
         loginItems.refresh()
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 370),
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: SettingsView.size),
                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)
             window.title = "拾贴设置"
             window.isReleasedWhenClosed = false
-            window.contentViewController = NSHostingController(rootView: SettingsView(store: store, loginItems: loginItems))
+            window.contentViewController = NSHostingController(rootView: SettingsView(
+                store: store, loginItems: loginItems, shortcut: GlobalShortcut.shared))
             window.center()
             settingsWindow = window
         }
@@ -156,19 +186,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         return .terminateLater
     }
 
-    @objc private func togglePopover() {
-        guard let button = statusItem.button, button.window != nil else { return }
+    @objc private func statusItemClicked() {
+        togglePopover(keyboard: false)
+    }
+
+    private func togglePopover(keyboard: Bool) {
         if popover.isShown {
-            popover.performClose(nil)
-        } else {
-            previousApplication = NSWorkspace.shared.frontmostApplication
-            store.poll(refreshPermissions: true)
-            preparePopover(for: button)
-            NSApp.activate(ignoringOtherApps: true)
-            let bottomEdge: NSRectEdge = button.isFlipped ? .maxY : .minY
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: bottomEdge)
-            popover.contentViewController?.view.window?.makeKey()
+            if keyboard { closeAndReturn() } else { popover.performClose(nil) }
+            return
         }
+        guard let button = statusItem.button, button.window != nil else { return }
+        previousApplication = NSWorkspace.shared.frontmostApplication
+        store.poll(refreshPermissions: true)
+        navigation.open(first: store.history.records.first?.id, keyboard: keyboard, pointer: NSEvent.mouseLocation)
+        preparePopover(for: button)
+        NSApp.activate(ignoringOtherApps: true)
+        let bottomEdge: NSRectEdge = button.isFlipped ? .maxY : .minY
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: bottomEdge)
+        popover.contentViewController?.view.window?.makeKey()
     }
 }
 

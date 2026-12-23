@@ -1,8 +1,10 @@
 import SwiftUI
 
 struct SettingsView: View {
+    static let size = NSSize(width: 420, height: 446)
     @ObservedObject var store: ClipboardStore
     @ObservedObject var loginItems: LoginItemManager
+    @ObservedObject var shortcut: GlobalShortcut
 
     private var versionLabel: String {
         guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else {
@@ -32,6 +34,17 @@ struct SettingsView: View {
                         }
                         if let error = loginItems.errorMessage {
                             Text(error).foregroundStyle(.red).textSelection(.enabled)
+                        }
+                    }
+
+                    Divider().padding(.leading, 56)
+
+                    settingRow(symbol: "keyboard", tint: .indigo, title: "全局快捷键  ⌃⌘V",
+                               isOn: Binding(get: { shortcut.isEnabled }, set: { shortcut.setEnabled($0) }),
+                               disabled: false) {
+                        Text("按 ⌃⌘V 打开或关闭历史面板。")
+                        if let error = shortcut.errorMessage {
+                            Text(error).foregroundStyle(.red)
                         }
                     }
 
@@ -86,7 +99,7 @@ struct SettingsView: View {
             .padding(.bottom, 12)
       }
         .background(Color(nsColor: .windowBackgroundColor))
-        .frame(width: 420, height: 370)
+        .frame(width: Self.size.width, height: Self.size.height)
         .onAppear { loginItems.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             loginItems.refresh()

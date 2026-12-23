@@ -5,6 +5,7 @@ import SwiftUI
 struct HistoryView: View {
     @ObservedObject var store: ClipboardStore
     @ObservedObject var copyFeedback: CopyFeedback
+    @ObservedObject var navigation: HistoryNavigation
     let openSettings: () -> Void
     let preview: (ClipRecord) -> Void
     let layoutDidChange: () -> Void
@@ -62,20 +63,7 @@ struct HistoryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .layoutPriority(1)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 4) {
-                        ForEach(store.history.records) { record in
-                            ClipRow(record: record, thumbnail: store.thumbnail(for: record),
-                                    timestampReference: timestampReference,
-                                    isCurrent: store.currentRecordID == record.id,
-                                    isCopied: copyFeedback.recordID == record.id,
-                                    canToggleLock: !store.isLoading && !store.isChangingStorage &&
-                                        (record.isLocked || store.history.lockedCount < ClipHistory.lockLimit),
-                                    toggleLock: { copyFeedback.cancel(); store.toggleLock(record) },
-                                    preview: { preview(record) }, action: { select(record) }, remove: { copyFeedback.cancel(); store.requestRemove(record) })
-                        }
-                    }.padding(8)
-                }.frame(maxHeight: .infinity)
+                historyList
             }
 
             Divider()
@@ -84,7 +72,8 @@ struct HistoryView: View {
                     Text(store.savesToDisk ? "已开启本地保存" : "仅保存在内存中")
                         .font(.system(size: 10)).foregroundStyle(.tertiary)
                 } else {
-                    Text("点击恢复，再按 ⌘V 粘贴").font(.caption).foregroundStyle(.secondary)
+                    Text(navigation.keyboardID == nil ? "点击恢复，再按 ⌘V 粘贴" : "↑↓ 选择   ↩ 复制   Esc 关闭")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if !store.history.records.isEmpty {
@@ -132,10 +121,44 @@ struct HistoryView: View {
             timestampReference = Date()
         }
         .onChange(of: store.history.records.count) { _ in layoutDidChange() }
+        .onChange(of: store.history.records.map(\.id)) { navigation.updateRecords($0) }
         .onChange(of: store.notice != nil) { _ in layoutDidChange() }
         .onChange(of: store.permissionNotice != nil) { _ in layoutDidChange() }
         .onChange(of: store.diskError != nil) { _ in layoutDidChange() }
     }
+
+    private var historyList: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 4) {
+                    ForEach(store.history.records) { record in
+                        ClipRow(record: record, thumbnail: store.thumbnail(for: record),
+                                timestampReference: timestampReference,
+                                isCurrent: store.currentRecordID == record.id,
+                                isCopied: copyFeedback.recordID == record.id,
+                                isSelected: navigation.keyboardID == record.id,
+                                hovering: navigation.highlight == .mouse(record.id),
+                                hover: { inside in
+                                    guard store.pendingDeletion == nil else { return }
+                                    navigation.hover(record.id, inside: inside, pointer: NSEvent.mouseLocation)
+                                },
+                                canToggleLock: !store.isLoading && !store.isChangingStorage &&
+                                    (record.isLocked || store.history.lockedCount < ClipHistory.lockLimit),
+                                toggleLock: { copyFeedback.cancel(); store.toggleLock(record) },
+                                preview: { preview(record) }, action: { select(record) },
+                                remove: { copyFeedback.cancel(); store.requestRemove(record) })
+                    }
+                }.padding(8)
+            }
+            .onChange(of: navigation.keyboardID) { id in
+                if let id { proxy.scrollTo(id) }
+            }
+            .onChange(of: store.history.records.map(\.id)) { ids in
+                if let id = navigation.keyboardID, ids.contains(id) { proxy.scrollTo(id) }
+            }
+        }.frame(maxHeight: .infinity)
+    }
+
     private func deletionMessage(_ deletion: ClipboardStore.PendingDeletion) -> String {
         switch deletion {
         case .all: return "锁定记录会保留。系统剪贴板将被清空，之后无法直接粘贴当前内容。"
@@ -157,12 +180,14 @@ private struct ClipRow: View {
     let timestampReference: Date
     let isCurrent: Bool
     let isCopied: Bool
+    let isSelected: Bool
+    let hovering: Bool
+    let hover: (Bool) -> Void
     let canToggleLock: Bool
     let toggleLock: () -> Void
     let preview: () -> Void
     let action: () -> Void
     let remove: () -> Void
-    @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -252,8 +277,19 @@ private struct ClipRow: View {
               .help(record.isLocked ? "请先解锁再删除" : "删除这条记录").accessibilityLabel("删除这条记录")
               .padding(.trailing, 6)
         }
-        .background(hovering ? Color.accentColor.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 10))
-        .onHover { hovering = $0 }
+        .background(Color.accentColor.opacity(isSelected ? 0.15 : (hovering ? 0.10 : 0)),
+                    in: RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(Color.accentColor.opacity(isSelected ? 0.55 : 0), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .onContinuousHover { phase in
+            switch phase {
+            case .active: hover(true)
+            case .ended: hover(false)
+            }
+        }
     }
 
     private var isImage: Bool {

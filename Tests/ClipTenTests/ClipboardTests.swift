@@ -18,6 +18,47 @@ struct ClipboardTests {
         try body(board, ClipboardStore(pasteboard: board, preferences: preferences))
     }
 
+    @Test func keyboardConfirmationRestoresImmediatelyAndEscapePreservesClipboard() throws {
+        try withPasteboard { board, store in
+            let navigation = HistoryNavigation()
+            let feedback = CopyFeedback()
+            var closes = 0
+            @MainActor func press(_ key: HistoryKey, repeated: Bool = false) {
+                navigation.handle(key, repeated: repeated, store: store, copyFeedback: feedback) { closes += 1 }
+            }
+            navigation.open(first: nil, keyboard: true, pointer: .zero)
+            press(.confirm)
+            #expect(closes == 0)
+            for text in ["older\ntext", "latest"] {
+                board.clearContents()
+                try #require(board.setString(text, forType: .string))
+                store.poll()
+            }
+            let ids = store.history.records.map(\.id)
+            navigation.open(first: ids.first, keyboard: true, pointer: .zero)
+            press(.down, repeated: true)
+            #expect(navigation.selectedID == ids.last)
+            #expect(store.currentRecordID == ids.first)
+            store.requestClear()
+            press(.confirm)
+            press(.cancel)
+            #expect(store.pendingDeletion == nil)
+            press(.confirm, repeated: true)
+            #expect(closes == 0)
+            #expect(board.string(forType: .string) == "latest")
+            press(.confirm)
+            #expect(closes == 1)
+            #expect(feedback.recordID == nil)
+            #expect(board.string(forType: .string) == "older\ntext")
+            #expect(store.currentRecordID == ids.last)
+            #expect(store.history.records.map(\.id) == ids)
+            navigation.open(first: ids.first, keyboard: true, pointer: .zero)
+            press(.cancel)
+            #expect(closes == 2)
+            #expect(board.string(forType: .string) == "older\ntext")
+        }
+    }
+
     @Test func permissionRecoveryRecapturesUnchangedClipboardAndChangesBypassCache() throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
